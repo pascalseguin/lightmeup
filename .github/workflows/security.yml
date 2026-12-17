@@ -1,0 +1,59 @@
+# Leaked secrets (TruffleHog) and code flaws (Semgrep). There is no dependency audit because the app
+# has no third-party packages. Standalone: a public repo cannot call a private shared workflow.
+name: Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 9 * * 1' # weekly, Monday 09:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  TRUFFLEHOG_VERSION: 3.99.4
+  TRUFFLEHOG_SHA256: 5ae9b313342d1bfa96404064c0f59e77a2cbd1824d797ca7b11e6655aa8fd9d1
+  SEMGREP_VERSION: 1.181.0
+
+jobs:
+  secrets:
+    name: Secret scan (TruffleHog)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install TruffleHog
+        run: |
+          tgz="$RUNNER_TEMP/trufflehog.tgz"
+          curl -fsSL -o "$tgz" "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+          echo "$TRUFFLEHOG_SHA256  $tgz" | sha256sum -c --quiet -
+          tar -xzf "$tgz" -C "$RUNNER_TEMP" trufflehog
+      - name: Scan all history
+        run: |
+          # Print where a secret is, never the secret: these logs are public.
+          "$RUNNER_TEMP/trufflehog" git "file://$PWD" --results=verified,unknown --json --no-update > "$RUNNER_TEMP/th.json"
+          jq -r 'select(.SourceMetadata) | "::error file=\(.SourceMetadata.Data.Git.file),line=\(.SourceMetadata.Data.Git.line)::TruffleHog \(.DetectorName) secret in commit \(.SourceMetadata.Data.Git.commit[0:12])"' "$RUNNER_TEMP/th.json"
+          ! grep -q '"SourceMetadata"' "$RUNNER_TEMP/th.json"
+
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Semgrep
+        env:
+          SEMGREP_SEND_METRICS: 'off'
+        run: pipx run "semgrep==$SEMGREP_VERSION" scan --config p/default --error .
