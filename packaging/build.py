@@ -177,6 +177,8 @@ def build_appimage():
     tool = BUILD / "appimagetool"
     if not tool.exists():
         print("downloading appimagetool")
+        # The URL is a constant above, never user input.
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         urllib.request.urlretrieve(APPIMAGETOOL_URL, tool)
         tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
     DIST.mkdir(exist_ok=True)
