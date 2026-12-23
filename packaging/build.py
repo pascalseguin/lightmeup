@@ -8,6 +8,7 @@
 Output goes to dist/. The Windows installer needs Inno Setup 6 (iscc) on PATH or in its default folder;
 the PyInstaller builds need `pip install pyinstaller`.
 """
+import hashlib
 import os
 import re
 import shutil
@@ -22,7 +23,16 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 DIST = ROOT / "dist"
 ICONS = ROOT / "packaging" / "icons"
-APPIMAGETOOL_URL = "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage"
+# Downloaded build tools: tagged releases, each checked against its SHA-256 before use. To move to
+# a newer one, change its version and hash together (sha256sum of the downloaded file).
+APPIMAGETOOL_VERSION = "1.9.1"
+APPIMAGETOOL_URL = f"https://github.com/AppImage/appimagetool/releases/download/{APPIMAGETOOL_VERSION}/appimagetool-x86_64.AppImage"
+APPIMAGETOOL_SHA256 = "ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0"
+# The runtime is the launcher at the front of every AppImage we ship. Without --runtime-file,
+# appimagetool downloads the "continuous" build of it, unchecked.
+APPIMAGE_RUNTIME_VERSION = "20251108"
+APPIMAGE_RUNTIME_URL = f"https://github.com/AppImage/type2-runtime/releases/download/{APPIMAGE_RUNTIME_VERSION}/runtime-x86_64"
+APPIMAGE_RUNTIME_SHA256 = "2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d"
 
 
 def version():
@@ -165,6 +175,33 @@ exec "$HERE/usr/lib/lightmeup/LightMeUp" "$@"
 """
 
 
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch_pinned(name, version, url, digest):
+    """Return build/<name>, downloading it if build/ has no copy with the expected SHA-256."""
+    dest = BUILD / name
+    if dest.exists() and sha256(dest) == digest:
+        return dest
+    print(f"downloading {name} {version}")
+    BUILD.mkdir(exist_ok=True)
+    tmp = dest.with_name(name + ".download")
+    # Every caller passes a URL built from the constants above, never user input.
+    # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+    urllib.request.urlretrieve(url, tmp)
+    got = sha256(tmp)
+    if got != digest:
+        tmp.unlink()
+        sys.exit(f"{name} {version}: SHA-256 is {got}, expected {digest}. Not using it.")
+    tmp.replace(dest)
+    return dest
+
+
 def build_appimage():
     v = version()
     app = pyinstaller()
@@ -174,16 +211,12 @@ def build_appimage():
     write(appdir / "AppRun", APPRUN, 0o755)
     write(appdir / "lightmeup.desktop", DESKTOP.format(exec="LightMeUp"))
     shutil.copy2(ICONS / "lightmeup.png", appdir / "lightmeup.png")
-    tool = BUILD / "appimagetool"
-    if not tool.exists():
-        print("downloading appimagetool")
-        # The URL is a constant above, never user input.
-        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
-        urllib.request.urlretrieve(APPIMAGETOOL_URL, tool)
-        tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    tool = fetch_pinned("appimagetool", APPIMAGETOOL_VERSION, APPIMAGETOOL_URL, APPIMAGETOOL_SHA256)
+    tool.chmod(tool.stat().st_mode | stat.S_IEXEC)
+    runtime = fetch_pinned("appimage-runtime", APPIMAGE_RUNTIME_VERSION, APPIMAGE_RUNTIME_URL, APPIMAGE_RUNTIME_SHA256)
     DIST.mkdir(exist_ok=True)
     out = DIST / f"LightMeUp-{v}-x86_64.AppImage"
-    run(tool, appdir, out, env={**os.environ, "ARCH": "x86_64", "APPIMAGE_EXTRACT_AND_RUN": "1"})
+    run(tool, "--runtime-file", runtime, appdir, out, env={**os.environ, "ARCH": "x86_64", "APPIMAGE_EXTRACT_AND_RUN": "1"})
     return out
 
 
